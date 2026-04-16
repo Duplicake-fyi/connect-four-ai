@@ -117,11 +117,28 @@
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M 21 12 C 21 7.029 16.971 3 12 3 C 7.477 3 3 7.477 3 12 C 3 16.523 7.477 21 12 21 C 15.916 20.975 17.708 19.359 18.304 18.466 M 18.305 18.466 L 14.303 17.235 M 17.597 22.885 L 18.299 18.473" style="" transform="matrix(-1, 0, 0, -1, 23.999999, 23.999999)"></path>
             </svg>
         </button>
+        <button id="mode-toggle-btn" class="p-3 bg-gray-700 rounded-full hover:bg-gray-600 transition-colors">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+            </svg>
+        </button>
         <button id="hint-btn" class="p-3 bg-gray-700 rounded-full hover:bg-gray-600 transition-colors">
             <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
             </svg>
         </button>
+        <button id="ai-play-btn" class="p-3 bg-blue-600 rounded-full hover:bg-blue-500 transition-colors" style="display: none;">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1.586a1 1 0 01.707.293l.707.707A1 1 0 0012.414 11H15m-3-3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+        </button>
+    </div>
+    <!-- Setup Controls (hidden by default) -->
+    <div id="setup-controls" class="flex items-center justify-center space-x-4 mt-4" style="display: none;">
+        <span class="text-white font-medium">Place:</span>
+        <button id="place-red-btn" class="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-500 transition-colors">Red</button>
+        <button id="place-yellow-btn" class="px-4 py-2 bg-yellow-600 text-white rounded hover:bg-yellow-500 transition-colors">Yellow</button>
+        <button id="clear-slot-btn" class="px-4 py-2 bg-gray-600 text-white rounded hover:bg-gray-500 transition-colors">Clear</button>
     </div>
 </div>
 
@@ -181,7 +198,7 @@
     let position;
 
     self.onmessage = async (event) => {
-        const { type, wasmPath, move, difficulty, startPlayer } = event.data;
+        const { type, wasmPath, move, difficulty, startPlayer, boardState, currentPlayer } = event.data;
         try {
             if (type === 'init') {
                 wasmModule = await import(wasmPath);
@@ -207,6 +224,21 @@
                 }
 
                 self.postMessage({ type: 'ready', scores: initialScores, aiColumn: aiColumn });
+            } else if (type === 'setPosition') {
+                if (!wasmModule) throw new Error("WASM not initialized");
+                // Convert board grid to string format
+                let boardString = '';
+                for (let r = 0; r < 6; r++) {
+                    for (let c = 0; c < 7; c++) {
+                        const piece = boardState[r * 7 + c];
+                        if (piece === 0) boardString += '.';
+                        else if (piece === currentPlayer + 1) boardString += 'x';
+                        else boardString += 'o';
+                    }
+                }
+                position = wasmModule.Position.fromBoardString(boardString);
+                let scores = aiPlayer.getAllMoveScores(position);
+                self.postMessage({ type: 'positionSet', scores: scores });
             } else if (type === 'playerMove') {
                 if (!aiPlayer || !position) throw new Error("Worker not initialised.");
 
@@ -288,6 +320,28 @@
             this.grid[row * COLS + col] = player + 1;
             this.heights[col]++;
         }
+        placePiece(row, col, player) {
+            if (row < 0 || row >= ROWS || col < 0 || col >= COLS) throw new Error("Invalid position");
+            const index = row * COLS + col;
+            this.grid[index] = player + 1;
+            // Update heights if placing at the top of a column
+            if (row === ROWS - 1 - this.heights[col]) {
+                this.heights[col]++;
+            }
+        }
+        clearPiece(row, col) {
+            if (row < 0 || row >= ROWS || col < 0 || col >= COLS) throw new Error("Invalid position");
+            const index = row * COLS + col;
+            this.grid[index] = 0;
+            // Update heights if clearing from the top of a column
+            if (row === ROWS - 1 - (this.heights[col] - 1)) {
+                this.heights[col]--;
+            }
+        }
+        getPiece(row, col) {
+            if (row < 0 || row >= ROWS || col < 0 || col >= COLS) return 0;
+            return this.grid[row * COLS + col];
+        }
     }
 
     let board;
@@ -298,6 +352,8 @@
     let showHints = false;
     let isGameOver = false;
     let aiWorker;
+    let isSetupMode = false;
+    let setupPieceColor = 0; // 0 for red, 1 for yellow
 
     const gameBoardContainer = document.getElementById('game-board-container');
     const piecesContainer = document.getElementById('pieces-container');
@@ -326,12 +382,21 @@
                 renderHints();
                 if (event.data.gameOver) {
                     endGame(event.data.gameOver);
+                } else if (!isSetupMode) {
+                    // Only continue with automatic AI moves in play mode
+                    isPlayerTurn = true;
                 }
             } else if (type === 'ready') {
                 moveScores = scores;
                 if (aiColumn !== null) {
                     handleAiMove(aiColumn);
                 }
+                isCalculating = false;
+                if (!isSetupMode) {
+                    renderHints();
+                }
+            } else if (type === 'positionSet') {
+                moveScores = scores;
                 isCalculating = false;
                 renderHints();
             } else if (type === 'gameOver') {
@@ -352,7 +417,7 @@
         };
 
         const wasmPath = new URL("./node_modules/connect-four-ai-wasm/connect_four_ai_wasm.js", import.meta.url).href;
-        aiWorker.postMessage({ type: 'init', wasmPath: wasmPath, difficulty: difficulty, startPlayer: startPlayer });
+        aiWorker.postMessage({ type: 'init', wasmPath: wasmPath, difficulty: difficulty, startPlayer: startPlayer && !isSetupMode });
         isCalculating = true;
     }
 
@@ -511,7 +576,9 @@
             renderPieces();
         }
         isCalculating = false;
-        isPlayerTurn = true;
+        if (!isSetupMode) {
+            isPlayerTurn = true;
+        }
         currentPlayer = (currentPlayer + 1) & 1;
         document.body.style.cursor = 'default';
     }
@@ -525,6 +592,20 @@
         isCalculating = true;
         document.body.style.cursor = 'wait';
         aiWorker.postMessage({ type: 'playerMove', move: col });
+    }
+
+    function handleSetupClick(row, col) {
+        if (isCalculating || isGameOver) return;
+        
+        const currentPiece = board.getPiece(row, col);
+        if (currentPiece === 0) {
+            // Place a piece
+            board.placePiece(row, col, setupPieceColor);
+        } else {
+            // Clear the piece
+            board.clearPiece(row, col);
+        }
+        renderPieces();
     }
 
     function endGame(result) {
@@ -550,9 +631,68 @@
         isPlayerTurn = (savedConfig.player === 'player1');
         currentPlayer = 0;
         isGameOver = false;
+        isSetupMode = false;
+        setupPieceColor = 0;
         gameOverOverlay.style.display = 'none';
         document.body.style.cursor = 'default';
+        updateModeUI();
         InitialiseWorker(savedConfig.aiDifficulty, !isPlayerTurn);
+    }
+
+    function toggleMode() {
+        isSetupMode = !isSetupMode;
+        updateModeUI();
+        if (!isSetupMode) {
+            // When switching to play mode, initialize or sync the AI worker
+            if (!aiWorker) {
+                InitialiseWorker(savedConfig.aiDifficulty, false);
+            } else {
+                aiWorker.postMessage({ type: 'setPosition', boardState: board.getGrid(), currentPlayer: currentPlayer });
+            }
+        }
+    }
+
+    function updateModeUI() {
+        const modeToggleBtn = document.getElementById('mode-toggle-btn');
+        const aiPlayBtn = document.getElementById('ai-play-btn');
+        const setupControls = document.getElementById('setup-controls');
+        const hintBtn = document.getElementById('hint-btn');
+        
+        if (isSetupMode) {
+            modeToggleBtn.innerHTML = `
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1.586a1 1 0 01.707.293l.707.707A1 1 0 0012.414 11H15m2 0h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+            `;
+            aiPlayBtn.style.display = 'block';
+            setupControls.style.display = 'flex';
+            hintBtn.style.display = 'none';
+            showHints = false;
+            renderHints();
+        } else {
+            modeToggleBtn.innerHTML = `
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                </svg>
+            `;
+            aiPlayBtn.style.display = 'none';
+            setupControls.style.display = 'none';
+            hintBtn.style.display = 'block';
+        }
+        updateSetupButtonStyles();
+    }
+
+    function updateSetupButtonStyles() {
+        const redBtn = document.getElementById('place-red-btn');
+        const yellowBtn = document.getElementById('place-yellow-btn');
+        
+        if (setupPieceColor === 0) {
+            redBtn.className = 'px-4 py-2 bg-red-800 text-white rounded font-bold';
+            yellowBtn.className = 'px-4 py-2 bg-yellow-600 text-white rounded hover:bg-yellow-500 transition-colors';
+        } else {
+            redBtn.className = 'px-4 py-2 bg-red-600 text-white rounded hover:bg-red-500 transition-colors';
+            yellowBtn.className = 'px-4 py-2 bg-yellow-800 text-white rounded font-bold';
+        }
     }
 
     function updateOverlayStyle() {
@@ -638,7 +778,12 @@
     }
 
     function setupInteraction() {
+    function setupInteraction() {
         gameBoardContainer.addEventListener('mousemove', (e) => {
+            if (isSetupMode) {
+                hoverPiece.style.visibility = 'hidden';
+                return;
+            }
             if (!isPlayerTurn || isCalculating || isGameOver) {
                 hoverPiece.style.visibility = 'hidden';
                 return;
@@ -672,10 +817,21 @@
         gameBoardContainer.addEventListener('mouseleave', () => { hoverPiece.style.visibility = 'hidden'; });
 
         gameBoardContainer.addEventListener('click', (e) => {
-            const rect = gameBoardContainer.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const col = Math.floor(x / (rect.width / COLS));
-            handlePlayerMove(col);
+            if (isSetupMode) {
+                const rect = gameBoardContainer.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                const col = Math.floor(x / (rect.width / COLS));
+                const row = Math.floor(y / (rect.height / ROWS));
+                if (col >= 0 && col < COLS && row >= 0 && row < ROWS) {
+                    handleSetupClick(row, col);
+                }
+            } else {
+                const rect = gameBoardContainer.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const col = Math.floor(x / (rect.width / COLS));
+                handlePlayerMove(col);
+            }
         });
 
         window.addEventListener('keydown', (e) => {
@@ -691,18 +847,43 @@
             //     downloadBoardAsPng()
             // }
 
-            const col = parseInt(e.key) - 1;
-            if (col >= 0 && col < COLS) {
-                handlePlayerMove(col);
+            if (!isSetupMode) {
+                const col = parseInt(e.key) - 1;
+                if (col >= 0 && col < COLS) {
+                    handlePlayerMove(col);
+                }
             }
         });
 
         // Control button listeners
         document.getElementById('menu-btn').addEventListener('click', openConfig);
         document.getElementById('reset-btn').addEventListener('click', resetGame);
+        document.getElementById('mode-toggle-btn').addEventListener('click', toggleMode);
         document.getElementById('hint-btn').addEventListener('click', () => {
             showHints = !showHints;
             renderHints();
+        });
+        document.getElementById('ai-play-btn').addEventListener('click', () => {
+            if (isSetupMode && !isCalculating) {
+                isCalculating = true;
+                document.body.style.cursor = 'wait';
+                aiWorker.postMessage({ type: 'playerMove', move: null });
+            }
+        });
+
+        // Setup control button listeners
+        document.getElementById('place-red-btn').addEventListener('click', () => {
+            setupPieceColor = 0;
+            currentPlayer = 0; // AI will play for red
+            updateSetupButtonStyles();
+        });
+        document.getElementById('place-yellow-btn').addEventListener('click', () => {
+            setupPieceColor = 1;
+            currentPlayer = 1; // AI will play for yellow
+            updateSetupButtonStyles();
+        });
+        document.getElementById('clear-slot-btn').addEventListener('click', () => {
+            // This will be handled in handleSetupClick when clicking on occupied slots
         });
 
         // modal close interactions
@@ -761,7 +942,8 @@
             await init();
             board = new Board();
 
-            InitialiseWorker(savedConfig.aiDifficulty, !isPlayerTurn);
+            // Don't initialize worker yet - wait for mode toggle
+            // InitialiseWorker(savedConfig.aiDifficulty, !isPlayerTurn);
 
             loadingScreen.classList.add('hidden');
             gameContent.classList.remove('hidden');
